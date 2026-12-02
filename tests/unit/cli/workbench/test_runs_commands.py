@@ -678,7 +678,8 @@ class TestRunsOrchestrateCommand(unittest.TestCase):
         self.assertNotIn('tags', self._sent())
 
     def test_the_only_storage_account_is_used_when_none_is_given(self):
-        self.mock_storage_client.list_storage_accounts.side_effect = lambda *a, **k: iter([StorageAccount(id='sa-only')])
+        self.mock_storage_client.list_storage_accounts.side_effect = \
+            lambda *a, **k: iter([StorageAccount(id='sa-only')])
 
         result = self._invoke_without_storage_account('--sample', 's1')
 
@@ -690,7 +691,8 @@ class TestRunsOrchestrateCommand(unittest.TestCase):
                  '--storage-account': [StorageAccount(id='sa-1'), StorageAccount(id='sa-2')]}
         for expected, accounts in cases.items():
             with self.subTest(expected=expected):
-                self.mock_storage_client.list_storage_accounts.side_effect = lambda *a, accounts=accounts, **k: iter(accounts)
+                self.mock_storage_client.list_storage_accounts.side_effect = \
+                    lambda *a, accounts=accounts, **k: iter(accounts)
 
                 result = self._invoke_without_storage_account('--sample', 's1')
 
