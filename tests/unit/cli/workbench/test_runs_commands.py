@@ -5,10 +5,15 @@ from click.testing import CliRunner
 from click import Group
 
 from dnastack.cli.commands.workbench.runs.commands import init_runs_commands
+import json
+
+from requests import Response
+
 from dnastack.client.workbench.ewes.models import (
     ExtendedRunListOptions, BatchRunRequest, BatchRunResponse, 
-    MinimalExtendedRun
+    MinimalExtendedRun, OrchestrationRunsResponse, EngineParamPreset
 )
+from dnastack.http.session import ClientError, ServerError
 from dnastack.client.workbench.common.models import State
 from dnastack.client.workbench.storage.models import StorageAccount
 
@@ -470,6 +475,129 @@ class TestRunsSubmitCommand(unittest.TestCase):
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn('--storage-account', result.output)
         self.mock_ewes_client.submit_batch.assert_not_called()
+
+
+class TestRunsOrchestrateCommand(unittest.TestCase):
+    """Unit tests for runs orchestrate command"""
+
+    def setUp(self):
+        self.runner = CliRunner()
+        self.mock_ewes_client = Mock()
+        self.mock_ewes_client.namespace = 'test-ns'
+        self.mock_ewes_client.orchestrate.return_value = OrchestrationRunsResponse(orchestration_runs=[
+            {'samples': [{'id': 's1', 'storage_account_id': 'sa-1'}],
+             'runs': [{'run_id': None, 'state': None, 'reused': False}]},
+        ])
+        engine = Mock(default=True, id='engine-1')
+        self.mock_ewes_client.list_engines.return_value = [engine]
+        self.mock_ewes_client.list_engine_param_presets.return_value = [
+            EngineParamPreset(id='p1', name='other', default=False, preset_values={'other': 1}, engine_id='engine-1'),
+            EngineParamPreset(id='p2', name='default', default=True, preset_values={'cpu': 4}, engine_id='engine-1'),
+        ]
+        self.base_args = ['orchestrate', '--workflow', 'wf-1', '--version', 'v1', '--storage-account', 'sa-1']
+
+        patcher = patch('dnastack.cli.commands.workbench.runs.commands.get_ewes_client',
+                        return_value=self.mock_ewes_client)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.group = Group()
+        init_runs_commands(self.group)
+
+    def _invoke(self, *extra):
+        return self.runner.invoke(self.group, [*self.base_args, *extra])
+
+    def _sent(self) -> dict:
+        request = self.mock_ewes_client.orchestrate.call_args[0][0]
+        return request.model_dump(exclude_unset=True)
+
+    def test_request_has_no_ingest_variants_and_no_sample_groups(self):
+        for extra in ([], ['--dry-run']):
+            with self.subTest(extra=extra):
+                result = self._invoke('--sample', 's1', '--sample', 's2', *extra)
+
+                self.assertEqual(result.exit_code, 0, result.output)
+                sent = self._sent()
+                self.assertNotIn('sample_groups', sent)
+                self.assertNotIn('ingest_variants', sent['request_templates'][0])
+                self.assertEqual(sent['dry_run'], bool(extra))
+
+    def test_no_ingest_variants_sends_false(self):
+        result = self._invoke('--sample', 's1', '--no-ingest-variants')
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIs(self._sent()['request_templates'][0]['ingest_variants'], False)
+
+    def test_storage_account_lands_on_every_sample(self):
+        result = self._invoke('--sample', 's1', '--sample', 's2')
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self._sent()['samples'],
+                         [{'id': 's1', 'storage_account_id': 'sa-1'}, {'id': 's2', 'storage_account_id': 'sa-1'}])
+
+    def test_workflow_and_default_engine_are_sent(self):
+        result = self._invoke('--sample', 's1')
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        sent = self._sent()
+        template = sent['request_templates'][0]
+        self.assertEqual((template['workflow_id'], template['workflow_version_id'], template['workflow_url']),
+                         ('wf-1', 'v1', 'wf-1/v1'))
+        self.assertEqual((sent['engine_id'], template['engine_id']), ('engine-1', 'engine-1'))
+
+    def test_without_engine_params_sends_engine_id_and_default_preset_values(self):
+        result = self._invoke('--sample', 's1')
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self._sent()['request_templates'][0]['default_workflow_engine_parameters'],
+                         {'engine_id': 'engine-1', 'cpu': 4})
+
+    def test_engine_params_flag_sends_the_given_values(self):
+        result = self._invoke('--sample', 's1', '--engine-params', '{"memory": "8G"}')
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self._sent()['request_templates'][0]['default_workflow_engine_parameters'],
+                         {'memory': '8G'})
+        self.mock_ewes_client.list_engine_param_presets.assert_not_called()
+
+    def test_without_default_preset_sends_the_engine_id_only(self):
+        self.mock_ewes_client.list_engine_param_presets.return_value = []
+
+        result = self._invoke('--sample', 's1')
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self._sent()['request_templates'][0]['default_workflow_engine_parameters'],
+                         {'engine_id': 'engine-1'})
+
+    def test_prints_the_server_response_as_json(self):
+        result = self._invoke('--sample', 's1')
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.output)['orchestration_runs'][0]['samples'][0]['id'], 's1')
+
+    def test_without_sample_fails_and_calls_nothing(self):
+        result = self._invoke()
+
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('--sample', result.output)
+        self.mock_ewes_client.orchestrate.assert_not_called()
+
+    def test_server_refusals_print_the_message_and_exit_non_zero(self):
+        refusals = [
+            (ClientError, 422, "Grouping rule 'by-family' of wf-1 v1 timed out after 5 seconds"),
+            (ServerError, 503, 'Could not read the selected samples. No runs were created. Try again.'),
+        ]
+        for error_class, status, msg in refusals:
+            with self.subTest(status=status):
+                response = Response()
+                response.status_code = status
+                response._content = json.dumps({'msg': msg}).encode()
+                self.mock_ewes_client.orchestrate.side_effect = error_class(response)
+
+                result = self._invoke('--sample', 's1')
+
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn(msg, result.output)
 
 
 if __name__ == '__main__':

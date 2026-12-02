@@ -16,11 +16,37 @@ from dnastack.cli.helpers.exporter import to_json, normalize
 from dnastack.cli.helpers.iterator_printer import show_iterator, OutputFormat
 from dnastack.client.workbench.ewes.models import ExtendedRunListOptions, ExtendedRunRequest, \
     BatchRunRequest, \
-    MinimalExtendedRunWithOutputs, MinimalExtendedRunWithInputs, ExecutionEngineListOptions, SimpleSample
+    MinimalExtendedRunWithOutputs, MinimalExtendedRunWithInputs, ExecutionEngineListOptions, SimpleSample, \
+    OrchestrationRequest, OrchestrationRunRequestTemplate, EngineParamPresetListOptions
+from dnastack.client.workbench.ewes.client import EWesClient
 from dnastack.client.workbench.common.models import State
 from dnastack.client.workbench.ewes.models import LogType
 from dnastack.common.json_argument_parser import JsonLike, parse_and_merge_arguments, merge, merge_param_json_data
 from dnastack.common.tracing import Span
+
+
+def _get_default_engine_id(ewes_client: EWesClient) -> str:
+    for engine in ewes_client.list_engines(ExecutionEngineListOptions()):
+        if engine.default:
+            return engine.id
+    raise NoDefaultEngineError("No default engine found. Please specify an engine id using the --engine flag.")
+
+
+def _resolve_engine_parameters(ewes_client: EWesClient, engine_id: str, engine_params: Optional[JsonLike]) -> dict:
+    if not engine_params:
+        default_preset = next((preset for preset in
+                               ewes_client.list_engine_param_presets(engine_id, EngineParamPresetListOptions())
+                               if preset.default), None)
+        return {'engine_id': engine_id, **(default_preset.preset_values if default_preset else {})}
+
+    [param_ids_list, kv_pairs_list, json_literals_list, files_list] = engine_params.extract_arguments_list()
+    resolved = merge_param_json_data(kv_pairs_list, json_literals_list, files_list)
+    for param_id in param_ids_list or []:
+        try:
+            merge(resolved, ewes_client.get_engine_param_preset(engine_id, param_id).preset_values)
+        except Exception as e:
+            raise UnableToFindParameterError(f"Unable to find engine parameter preset with id {param_id}. {e}")
+    return resolved
 
 
 def init_runs_commands(group: Group):
@@ -660,3 +686,120 @@ def init_runs_commands(group: Group):
         else:
             minimal_batch = ewes_client.submit_batch(batch_request)
             click.echo(to_json(normalize(minimal_batch)))
+
+    @formatted_command(
+        group=group,
+        name='orchestrate',
+        specs=[
+            ArgumentSpec(
+                name='workflow',
+                arg_names=['--workflow'],
+                help='The id of the workflow to run.',
+                required=True,
+            ),
+            ArgumentSpec(
+                name='version',
+                arg_names=['--version'],
+                help='The version of the workflow to run.',
+                required=True,
+            ),
+            ArgumentSpec(
+                name='samples',
+                arg_names=['--sample'],
+                help='The ID of a sample to run the workflow on. Can be specified multiple times. '
+                     'The server decides how the samples are grouped into runs.',
+                multiple=True,
+            ),
+            ArgumentSpec(
+                name='storage_account_id',
+                arg_names=['--storage-account'],
+                help='The storage account ID that the samples belong to. ' + STORAGE_ACCOUNT_DEFAULT_HELP,
+            ),
+            ArgumentSpec(
+                name='engine_id',
+                arg_names=['--engine'],
+                help='Use the given engine id for execution of runs. If this value is not defined then the '
+                     'default engine will be used.',
+            ),
+            ArgumentSpec(
+                name='engine_params',
+                arg_names=['--engine-params'],
+                help='Set the engine parameters for all runs. '
+                     'Engine params can be specified as inlined JSON, json file preceded by the "@" symbol, '
+                     'KV pair, parameter preset ID, or as a comma-separated-list containing any of those types '
+                     '(e.g. my-preset-id,key=value,\'{"literal":"json"}\',@file.json). '
+                     'If not specified, the default parameter preset of the engine is used.',
+                type=JsonLike,
+            ),
+            ArgumentSpec(
+                name='tags',
+                help='Set the tags for all runs. '
+                     'Tags can be any JSON-like value, such as inline JSON, command separated key value pairs or '
+                     'a json file referenced preceded by the "@" symbol.',
+                type=JsonLike,
+            ),
+            ArgumentSpec(
+                name='dry_run',
+                arg_names=['--dry-run'],
+                help='Ask the server how the samples would be grouped into runs, and print that plan. '
+                     'No runs are created. This differs from "runs submit --dry-run", which only prints '
+                     'the request and calls nothing.',
+                type=bool,
+            ),
+            ArgumentSpec(
+                name='no_ingest_variants',
+                arg_names=['--no-ingest-variants'],
+                help='Do not run the variant ingestion step. Without this flag the server decides: it ingests '
+                     'variants when the workflow is labelled "tertiary". This applies to the workflow named '
+                     'here, not to the prerequisite workflows the server adds.',
+                type=bool,
+            ),
+            NAMESPACE_ARG,
+            CONTEXT_ARG,
+            SINGLE_ENDPOINT_ID_ARG,
+        ]
+    )
+    def orchestrate(context: Optional[str],
+                    endpoint_id: Optional[str],
+                    namespace: Optional[str],
+                    workflow: str,
+                    version: str,
+                    samples: List[str],
+                    storage_account_id: Optional[str],
+                    engine_id: Optional[str],
+                    engine_params: Optional[JsonLike],
+                    tags: Optional[JsonLike],
+                    dry_run: bool,
+                    no_ingest_variants: bool):
+        """
+        Create runs of a workflow from samples, grouped by the server
+
+        The server decides how the samples are grouped into runs, as Workbench does when you select samples.
+        """
+        if not samples:
+            raise click.UsageError('You must specify at least one --sample.')
+
+        ewes_client = get_ewes_client(context_name=context, endpoint_id=endpoint_id, namespace=namespace)
+        storage_account_id = resolve_storage_account_id(storage_account_id,
+                                                        context_name=context,
+                                                        namespace=ewes_client.namespace)
+        engine_id = engine_id or _get_default_engine_id(ewes_client)
+
+        template_fields = {'ingest_variants': False} if no_ingest_variants else {}
+        request = OrchestrationRequest(
+            samples=[SimpleSample(id=sample_id, storage_account_id=storage_account_id) for sample_id in samples],
+            request_templates=[OrchestrationRunRequestTemplate(
+                workflow_id=workflow,
+                workflow_version_id=version,
+                workflow_url=f'{workflow}/{version}',
+                workflow_type='WDL',
+                engine_id=engine_id,
+                default_workflow_engine_parameters=_resolve_engine_parameters(ewes_client, engine_id, engine_params),
+                **template_fields,
+            )],
+            engine_id=engine_id,
+            tags=tags.parsed_value() if tags else None,
+            dry_run=bool(dry_run),
+        )
+
+        click.echo(to_json(normalize(ewes_client.orchestrate(request))))
