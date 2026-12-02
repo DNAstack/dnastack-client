@@ -11,7 +11,8 @@ from dnastack.client.workbench.ewes.engine_models import EngineParamPresetReques
 from dnastack.client.workbench.ewes.models import ExtendedRunEvents, WesServiceInfo, ExtendedRunStatus, \
     ExtendedRunListOptions, \
     ExtendedRunListResponse, ExtendedRun, RunId, WorkbenchApiError, BatchActionResult, MinimalExtendedRun, \
-    BatchRunResponse, BatchRunRequest, ExtendedRunRequest, OrchestrationRequest, OrchestrationRunsResponse, Log, TaskListOptions, \
+    BatchRunResponse, BatchRunRequest, ExtendedRunRequest, OrchestrationRequest, OrchestrationRunsResponse, \
+    Log, TaskListOptions, \
     TaskListResponse, LogType, ExecutionEngineListOptions, ExecutionEngineListResponse, ExecutionEngine, \
     EngineParamPreset, EngineParamPresetListOptions, EngineParamPresetListResponse, \
     EngineHealthCheck, EngineHealthCheckListOptions, EngineHealthCheckListResponse, \

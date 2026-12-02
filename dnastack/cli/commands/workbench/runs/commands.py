@@ -1,6 +1,7 @@
 import os
 import uuid
 from functools import cache
+from http import HTTPStatus
 from typing import Optional, Iterable, List
 
 import click
@@ -23,6 +24,7 @@ from dnastack.client.workbench.common.models import State
 from dnastack.client.workbench.ewes.models import LogType
 from dnastack.common.json_argument_parser import JsonLike, parse_and_merge_arguments, merge, merge_param_json_data
 from dnastack.common.tracing import Span
+from dnastack.http.session import ClientError
 
 
 def _get_default_engine_id(ewes_client: EWesClient) -> str:
@@ -43,9 +45,12 @@ def _resolve_engine_parameters(ewes_client: EWesClient, engine_id: str, engine_p
     resolved = merge_param_json_data(kv_pairs_list, json_literals_list, files_list)
     for param_id in param_ids_list or []:
         try:
-            merge(resolved, ewes_client.get_engine_param_preset(engine_id, param_id).preset_values)
-        except Exception as e:
+            preset = ewes_client.get_engine_param_preset(engine_id, param_id)
+        except ClientError as e:
+            if e.response.status_code != HTTPStatus.NOT_FOUND:
+                raise
             raise UnableToFindParameterError(f"Unable to find engine parameter preset with id {param_id}. {e}")
+        merge(resolved, preset.preset_values)
     return resolved
 
 
@@ -734,7 +739,7 @@ def init_runs_commands(group: Group):
             ArgumentSpec(
                 name='tags',
                 help='Set the tags for all runs. '
-                     'Tags can be any JSON-like value, such as inline JSON, command separated key value pairs or '
+                     'Tags must be a JSON object, given as inline JSON, comma separated key=value pairs or '
                      'a json file referenced preceded by the "@" symbol.',
                 type=JsonLike,
             ),
@@ -798,8 +803,8 @@ def init_runs_commands(group: Group):
                 **template_fields,
             )],
             engine_id=engine_id,
-            tags=tags.parsed_value() if tags else None,
             dry_run=bool(dry_run),
+            **({'tags': tags.parsed_value()} if tags else {}),
         )
 
         click.echo(to_json(normalize(ewes_client.orchestrate(request))))
