@@ -11,7 +11,8 @@ from dnastack.client.workbench.ewes.engine_models import EngineParamPresetReques
 from dnastack.client.workbench.ewes.models import ExtendedRunEvents, WesServiceInfo, ExtendedRunStatus, \
     ExtendedRunListOptions, \
     ExtendedRunListResponse, ExtendedRun, RunId, WorkbenchApiError, BatchActionResult, MinimalExtendedRun, \
-    BatchRunResponse, BatchRunRequest, ExtendedRunRequest, Log, TaskListOptions, \
+    BatchRunResponse, BatchRunRequest, ExtendedRunRequest, OrchestrationRequest, OrchestrationRunsResponse, \
+    Log, TaskListOptions, \
     TaskListResponse, LogType, ExecutionEngineListOptions, ExecutionEngineListResponse, ExecutionEngine, \
     EngineParamPreset, EngineParamPresetListOptions, EngineParamPresetListResponse, \
     EngineHealthCheck, EngineHealthCheckListOptions, EngineHealthCheckListResponse, \
@@ -233,6 +234,13 @@ class EWesClient(BaseWorkbenchClient):
                                     json=data.model_dump(),
                                     trace_context=trace)
         return BatchRunResponse(**response.json())
+
+    def orchestrate(self, data: OrchestrationRequest, trace: Optional[Span] = None) -> OrchestrationRunsResponse:
+        with self.create_http_session() as session:
+            response = session.post(urljoin(self.endpoint.url, f'{self.namespace}/ga4gh/wes/v1/runs/orchestrate'),
+                                    json=data.model_dump(exclude_unset=True),
+                                    trace_context=trace)
+        return OrchestrationRunsResponse(**response.json())
 
     def stream_run_logs(self,
                         run_id: str,
