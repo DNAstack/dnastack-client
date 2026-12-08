@@ -569,8 +569,8 @@ def init_runs_commands(group: Group):
         """
         Submit one or more workflows for execution
 
-        Creates exactly the runs you describe. To let Workbench group samples into runs, reuse earlier runs
-        and add prerequisite runs, as the Workbench page does, use "runs orchestrate".
+        Creates exactly the runs you describe. To let Workbench group samples into runs and add or reuse
+        the prerequisite runs, as the Workbench page does, use "runs orchestrate".
 
         docs: https://docs.omics.ai/docs/runs-submit
         """
@@ -782,7 +782,8 @@ def init_runs_commands(group: Group):
         Create runs of a workflow from samples, grouped by the server
 
         The server groups the samples into runs by the workflow's grouping rule, as the Workbench page does.
-        It may reuse earlier runs and add runs of prerequisite workflows. Use --preview to see that plan first.
+        It adds runs of prerequisite workflows, reusing earlier ones on the same samples; the workflow named
+        here always gets new runs. Use --preview to see that plan first.
         To create exactly the runs you describe, use "runs submit".
 
         docs: https://docs.omics.ai/docs/runs-orchestrate
