@@ -527,7 +527,7 @@ class TestRunsOrchestrateCommand(unittest.TestCase):
         return request.model_dump(exclude_unset=True)
 
     def test_request_has_no_ingest_variants_and_no_sample_groups(self):
-        for extra in ([], ['--dry-run']):
+        for extra in ([], ['--preview']):
             with self.subTest(extra=extra):
                 result = self._invoke('--sample', 's1', '--sample', 's2', *extra)
 
@@ -536,6 +536,20 @@ class TestRunsOrchestrateCommand(unittest.TestCase):
                 self.assertNotIn('sample_groups', sent)
                 self.assertNotIn('ingest_variants', sent['request_templates'][0])
                 self.assertEqual(sent['dry_run'], bool(extra))
+
+    def test_dry_run_is_not_an_option(self):
+        result = self._invoke('--sample', 's1', '--dry-run')
+
+        self.assertNotEqual(result.exit_code, 0)
+        self.mock_ewes_client.orchestrate.assert_not_called()
+
+    def test_help_of_submit_and_orchestrate_points_to_the_other(self):
+        submit_help = self.runner.invoke(self.group, ['submit', '--help']).output
+        orchestrate_help = self.runner.invoke(self.group, ['orchestrate', '--help']).output
+
+        self.assertIn('runs orchestrate', submit_help)
+        self.assertIn('runs submit', orchestrate_help)
+        self.assertIn('--preview', orchestrate_help)
 
     def test_no_ingest_variants_sends_false(self):
         result = self._invoke('--sample', 's1', '--no-ingest-variants')

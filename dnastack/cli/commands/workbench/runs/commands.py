@@ -569,6 +569,9 @@ def init_runs_commands(group: Group):
         """
         Submit one or more workflows for execution
 
+        Creates exactly the runs you describe. To let Workbench group samples into runs, reuse earlier runs
+        and add prerequisite runs, as the Workbench page does, use "runs orchestrate".
+
         docs: https://docs.omics.ai/docs/runs-submit
         """
 
@@ -744,11 +747,10 @@ def init_runs_commands(group: Group):
                 type=JsonLike,
             ),
             ArgumentSpec(
-                name='dry_run',
-                arg_names=['--dry-run'],
+                name='preview',
+                arg_names=['--preview'],
                 help='Ask the server how the samples would be grouped into runs, and print that plan. '
-                     'No runs are created. This differs from "runs submit --dry-run", which only prints '
-                     'the request and calls nothing.',
+                     'No runs are created.',
                 type=bool,
             ),
             ArgumentSpec(
@@ -774,12 +776,16 @@ def init_runs_commands(group: Group):
                     engine_id: Optional[str],
                     engine_params: Optional[JsonLike],
                     tags: Optional[JsonLike],
-                    dry_run: bool,
+                    preview: bool,
                     no_ingest_variants: bool):
         """
         Create runs of a workflow from samples, grouped by the server
 
-        The server decides how the samples are grouped into runs, as Workbench does when you select samples.
+        The server groups the samples into runs by the workflow's grouping rule, as the Workbench page does.
+        It may reuse earlier runs and add runs of prerequisite workflows. Use --preview to see that plan first.
+        To create exactly the runs you describe, use "runs submit".
+
+        docs: https://docs.omics.ai/docs/runs-orchestrate
         """
         if not samples:
             raise click.UsageError('You must specify at least one --sample.')
@@ -803,7 +809,7 @@ def init_runs_commands(group: Group):
                 **template_fields,
             )],
             engine_id=engine_id,
-            dry_run=bool(dry_run),
+            dry_run=bool(preview),
             **({'tags': tags.parsed_value()} if tags else {}),
         )
 
