@@ -122,19 +122,26 @@ def split_arguments_list(args_list: str) -> List[str]:
             for arg in args_list.split(LIST_SEPARATOR)]
 
 
+# Command-line arguments cannot contain NUL, so it safely stands in for an escaped separator while splitting.
+ESCAPED_SEPARATOR_PLACEHOLDER = "\0"
+
+
 def split_arguments_keeping_json(args_list: str) -> List[str]:
-    fragments = split_arguments_list(args_list)
+    fragments = args_list.replace("\\,", ESCAPED_SEPARATOR_PLACEHOLDER).split(LIST_SEPARATOR)
     arguments = []
     while fragments:
-        argument = fragments.pop(0)
-        if argument.lstrip().startswith(("{", "[")):
-            for count in range(len(fragments) + 1):
-                candidate = LIST_SEPARATOR.join([argument, *fragments[:count]])
-                if is_json_object_or_array_string(candidate):
-                    argument = candidate
-                    del fragments[:count]
-                    break
-        arguments.append(argument)
+        fragment = fragments.pop(0)
+        if not fragment.lstrip().startswith(("{", "[")):
+            arguments.append(fragment.replace(ESCAPED_SEPARATOR_PLACEHOLDER, ",").replace("%2C", ","))
+            continue
+        candidates = [LIST_SEPARATOR.join([fragment, *fragments[:count]]).replace(ESCAPED_SEPARATOR_PLACEHOLDER, "\\,")
+                      for count in range(len(fragments) + 1)]
+        count = next((count for count, candidate in enumerate(candidates)
+                      if is_json_object_or_array_string(candidate)), None)
+        if count is None:
+            raise ValueError(f"Invalid JSON literal: {candidates[-1]}")
+        arguments.append(candidates[count])
+        del fragments[:count]
     return arguments
 
 

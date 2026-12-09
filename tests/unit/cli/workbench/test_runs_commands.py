@@ -277,6 +277,18 @@ class TestRunsSubmitCommand(unittest.TestCase):
                          {'cpu': 8, 'disk': 10, 'memory': '8G'})
 
     @patch('dnastack.cli.commands.workbench.runs.commands.get_ewes_client')
+    def test_submit_invalid_engine_params_are_a_usage_error_before_any_call(self, mock_get_client):
+        result = self.runner.invoke(
+            self.group,
+            ['submit', '--url', self.test_workflow_url, '--sample', 'sample-1', '--engine-params', '{"cpu": 4, "x": 1']
+        )
+
+        self.assertEqual(result.exit_code, 2, result.output)
+        self.assertIn('--engine-params', result.output)
+        mock_get_client.assert_not_called()
+        self.mock_storage_client.list_storage_accounts.assert_not_called()
+
+    @patch('dnastack.cli.commands.workbench.runs.commands.get_ewes_client')
     def test_submit_without_samples(self, mock_get_client):
         """Test runs submit without any samples (should work)"""
         mock_get_client.return_value = self.mock_ewes_client
@@ -674,13 +686,17 @@ class TestRunsOrchestrateCommand(unittest.TestCase):
         self.assertEqual(self._sent()['request_templates'][0]['default_workflow_engine_parameters'],
                          {'cpu': '16', 'memory': '8G'})
 
-    def test_engine_params_from_stdin_fail_and_call_nothing(self):
-        result = self.runner.invoke(self.group, [*self.base_args, '--sample', 's1', '--engine-params', '-'],
-                                    input='{"cpu": 4}')
+    def test_invalid_engine_params_are_a_usage_error_before_any_call(self):
+        for engine_params in ('-', '{"cpu": 4, "memory": "8G"', '@missing-file.json'):
+            with self.subTest(engine_params=engine_params):
+                result = self._invoke_without_storage_account('--sample', 's1', '--engine-params', engine_params)
 
-        self.assertNotEqual(result.exit_code, 0)
-        self.assertIn('stdin', result.output)
-        self.mock_ewes_client.orchestrate.assert_not_called()
+                self.assertEqual(result.exit_code, 2, result.output)
+                self.assertIn('--engine-params', result.output)
+                self.mock_storage_client.list_storage_accounts.assert_not_called()
+                self.mock_ewes_client.list_engines.assert_not_called()
+                self.mock_ewes_client.get_engine_param_preset.assert_not_called()
+                self.mock_ewes_client.orchestrate.assert_not_called()
 
     def test_tags_that_are_not_a_json_object_are_a_usage_error_before_any_call(self):
         for tags in ('null', '[1, 2]', '123', '{not json'):

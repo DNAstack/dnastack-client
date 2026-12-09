@@ -2,7 +2,7 @@ import os
 import uuid
 from functools import cache
 from http import HTTPStatus
-from typing import Optional, Iterable, List
+from typing import Optional, Iterable, List, NamedTuple
 
 import click
 from click import style, Group
@@ -41,10 +41,24 @@ def _default_engine_parameters(ewes_client: EWesClient, engine_id: str) -> dict:
     return {'engine_id': engine_id, **(default_preset.preset_values if default_preset else {})}
 
 
-def _resolve_engine_parameters(ewes_client: EWesClient, engine_id: str, engine_params: JsonLike) -> dict:
-    [param_ids_list, kv_pairs_list, json_literals_list, files_list] = engine_params.extract_arguments_list()
+class EngineParameters(NamedTuple):
+    preset_ids: List[str]
+    values: dict
+
+
+def _parse_engine_parameters(engine_params: Optional[JsonLike]) -> Optional[EngineParameters]:
+    if not engine_params:
+        return None
+    try:
+        [param_ids_list, kv_pairs_list, json_literals_list, files_list] = engine_params.extract_arguments_list()
+        return EngineParameters(param_ids_list, merge_param_json_data(kv_pairs_list, json_literals_list, files_list))
+    except ValueError as e:
+        raise click.BadParameter(str(e), param_hint='--engine-params')
+
+
+def _resolve_engine_parameters(ewes_client: EWesClient, engine_id: str, engine_params: EngineParameters) -> dict:
     resolved = {}
-    for param_id in param_ids_list:
+    for param_id in engine_params.preset_ids:
         try:
             preset = ewes_client.get_engine_param_preset(engine_id, param_id)
         except ClientError as e:
@@ -52,7 +66,7 @@ def _resolve_engine_parameters(ewes_client: EWesClient, engine_id: str, engine_p
                 raise
             raise UnableToFindParameterError(f"Unable to find engine parameter preset with id {param_id}. {e}")
         merge(resolved, preset.preset_values)
-    return merge(resolved, merge_param_json_data(kv_pairs_list, json_literals_list, files_list))
+    return merge(resolved, engine_params.values)
 
 
 def _parse_tags(tags: Optional[JsonLike]) -> Optional[dict]:
@@ -614,6 +628,8 @@ def init_runs_commands(group: Group):
         if workflow and version:
             workflow_url = f"{workflow}/{version}"
 
+        engine_params = _parse_engine_parameters(default_workflow_engine_parameters)
+
         ewes_client = get_ewes_client(context_name=context, endpoint_id=endpoint_id, namespace=namespace)
 
         @cache
@@ -635,7 +651,7 @@ def init_runs_commands(group: Group):
 
         engine_id = engine_id or _get_default_engine_id(ewes_client)
         default_workflow_engine_parameters = _resolve_engine_parameters(
-            ewes_client, engine_id, default_workflow_engine_parameters) if default_workflow_engine_parameters else None
+            ewes_client, engine_id, engine_params) if engine_params else None
 
         default_workflow_params = default_workflow_params.parsed_value() if default_workflow_params else {}
 
@@ -779,6 +795,7 @@ def init_runs_commands(group: Group):
         if not samples:
             raise click.UsageError('You must specify at least one --sample.')
         parsed_tags = _parse_tags(tags)
+        parsed_engine_params = _parse_engine_parameters(engine_params)
 
         ewes_client = get_ewes_client(context_name=context, endpoint_id=endpoint_id, namespace=namespace)
         storage_account_id = resolve_storage_account_id(storage_account_id,
@@ -795,8 +812,9 @@ def init_runs_commands(group: Group):
                 workflow_url=f'{workflow}/{version}',
                 workflow_type='WDL',
                 engine_id=engine_id,
-                default_workflow_engine_parameters=_resolve_engine_parameters(ewes_client, engine_id, engine_params)
-                if engine_params else _default_engine_parameters(ewes_client, engine_id),
+                default_workflow_engine_parameters=_resolve_engine_parameters(ewes_client, engine_id,
+                                                                              parsed_engine_params)
+                if parsed_engine_params else _default_engine_parameters(ewes_client, engine_id),
                 **template_fields,
             )],
             engine_id=engine_id,
