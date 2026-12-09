@@ -34,16 +34,17 @@ def _get_default_engine_id(ewes_client: EWesClient) -> str:
     raise NoDefaultEngineError("No default engine found. Please specify an engine id using the --engine flag.")
 
 
-def _resolve_engine_parameters(ewes_client: EWesClient, engine_id: str, engine_params: Optional[JsonLike]) -> dict:
-    if not engine_params:
-        default_preset = next((preset for preset in
-                               ewes_client.list_engine_param_presets(engine_id, EngineParamPresetListOptions())
-                               if preset.default), None)
-        return {'engine_id': engine_id, **(default_preset.preset_values if default_preset else {})}
+def _default_engine_parameters(ewes_client: EWesClient, engine_id: str) -> dict:
+    default_preset = next((preset for preset in
+                           ewes_client.list_engine_param_presets(engine_id, EngineParamPresetListOptions())
+                           if preset.default), None)
+    return {'engine_id': engine_id, **(default_preset.preset_values if default_preset else {})}
 
+
+def _resolve_engine_parameters(ewes_client: EWesClient, engine_id: str, engine_params: JsonLike) -> dict:
     [param_ids_list, kv_pairs_list, json_literals_list, files_list] = engine_params.extract_arguments_list()
-    resolved = merge_param_json_data(kv_pairs_list, json_literals_list, files_list)
-    for param_id in param_ids_list or []:
+    resolved = {}
+    for param_id in param_ids_list:
         try:
             preset = ewes_client.get_engine_param_preset(engine_id, param_id)
         except ClientError as e:
@@ -51,7 +52,19 @@ def _resolve_engine_parameters(ewes_client: EWesClient, engine_id: str, engine_p
                 raise
             raise UnableToFindParameterError(f"Unable to find engine parameter preset with id {param_id}. {e}")
         merge(resolved, preset.preset_values)
-    return resolved
+    return merge(resolved, merge_param_json_data(kv_pairs_list, json_literals_list, files_list))
+
+
+def _parse_tags(tags: Optional[JsonLike]) -> Optional[dict]:
+    if not tags:
+        return None
+    try:
+        parsed = tags.parsed_value()
+    except ValueError as e:
+        raise click.BadParameter(f'Tags are not valid JSON: {e}', param_hint='--tags')
+    if not isinstance(parsed, dict):
+        raise click.BadParameter('Tags must be a JSON object.', param_hint='--tags')
+    return parsed
 
 
 def init_runs_commands(group: Group):
@@ -620,36 +633,9 @@ def init_runs_commands(group: Group):
             return [SimpleSample(id=sample_id, storage_account_id=get_sample_storage_account_id())
                     for sample_id in sample_list]
 
-        def get_default_engine_id():
-            list_options = ExecutionEngineListOptions()
-            engines = ewes_client.list_engines(list_options)
-            for engine in engines:
-                if engine.default:
-                    return engine.id
-            raise NoDefaultEngineError("No default engine found. Please specify an engine id using the --engine flag "
-                                       "or in the workflow engine parameters list using ENGINE_ID_KEY=....")
-
-        if not engine_id:
-            engine_id = get_default_engine_id()
-
-        if default_workflow_engine_parameters:
-            [param_ids_list, kv_pairs_list, json_literals_list,
-             files_list] = default_workflow_engine_parameters.extract_arguments_list()
-
-            param_presets = merge_param_json_data(kv_pairs_list, json_literals_list, files_list)
-
-            if param_ids_list:
-                for param_id in param_ids_list:
-                    try:
-                        param_preset = ewes_client.get_engine_param_preset(engine_id, param_id)
-                        merge(param_presets, param_preset.preset_values)
-                    except Exception as e:
-                        raise UnableToFindParameterError(
-                            f"Unable to find engine parameter preset with id {param_id}. {e}")
-
-            default_workflow_engine_parameters = param_presets
-        else:
-            default_workflow_engine_parameters = None
+        engine_id = engine_id or _get_default_engine_id(ewes_client)
+        default_workflow_engine_parameters = _resolve_engine_parameters(
+            ewes_client, engine_id, default_workflow_engine_parameters) if default_workflow_engine_parameters else None
 
         default_workflow_params = default_workflow_params.parsed_value() if default_workflow_params else {}
 
@@ -732,16 +718,18 @@ def init_runs_commands(group: Group):
             ArgumentSpec(
                 name='engine_params',
                 arg_names=['--engine-params'],
-                help='Set the engine parameters for all runs. '
+                help='Set the engine parameters for the runs of the workflow named here. Prerequisite runs '
+                     'that the server adds get only the engine. '
                      'Engine params can be specified as inlined JSON, json file preceded by the "@" symbol, '
                      'KV pair, parameter preset ID, or as a comma-separated-list containing any of those types '
                      '(e.g. my-preset-id,key=value,\'{"literal":"json"}\',@file.json). '
+                     'Files, inlined JSON and KV pairs override preset values with the same keys. '
                      'If not specified, the default parameter preset of the engine is used.',
                 type=JsonLike,
             ),
             ArgumentSpec(
                 name='tags',
-                help='Set the tags for all runs. '
+                help='Set the tags for every new run, including prerequisite runs. '
                      'Tags must be a JSON object, given as inline JSON, comma separated key=value pairs or '
                      'a json file referenced preceded by the "@" symbol.',
                 type=JsonLike,
@@ -782,14 +770,15 @@ def init_runs_commands(group: Group):
         Create runs of a workflow from samples, grouped by the server
 
         The server groups the samples into runs by the workflow's grouping rule, as the Workbench page does.
-        It adds runs of prerequisite workflows, reusing earlier ones on the same samples; the workflow named
-        here always gets new runs. Use --preview to see that plan first.
+        It adds runs of prerequisite workflows, reusing the most recent earlier run whose samples include
+        all of the group's samples; the workflow named here always gets new runs. Use --preview to see that plan first.
         To create exactly the runs you describe, use "runs submit".
 
         docs: https://docs.omics.ai/docs/runs-orchestrate
         """
         if not samples:
             raise click.UsageError('You must specify at least one --sample.')
+        parsed_tags = _parse_tags(tags)
 
         ewes_client = get_ewes_client(context_name=context, endpoint_id=endpoint_id, namespace=namespace)
         storage_account_id = resolve_storage_account_id(storage_account_id,
@@ -806,12 +795,13 @@ def init_runs_commands(group: Group):
                 workflow_url=f'{workflow}/{version}',
                 workflow_type='WDL',
                 engine_id=engine_id,
-                default_workflow_engine_parameters=_resolve_engine_parameters(ewes_client, engine_id, engine_params),
+                default_workflow_engine_parameters=_resolve_engine_parameters(ewes_client, engine_id, engine_params)
+                if engine_params else _default_engine_parameters(ewes_client, engine_id),
                 **template_fields,
             )],
             engine_id=engine_id,
             dry_run=bool(preview),
-            **({'tags': tags.parsed_value()} if tags else {}),
+            **({'tags': parsed_tags} if parsed_tags is not None else {}),
         )
 
         click.echo(to_json(normalize(ewes_client.orchestrate(request))))

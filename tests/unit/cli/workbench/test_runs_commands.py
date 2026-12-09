@@ -261,6 +261,22 @@ class TestRunsSubmitCommand(unittest.TestCase):
         self.assertEqual(output["samples"][0]["storage_account_id"], "storage-123")
 
     @patch('dnastack.cli.commands.workbench.runs.commands.get_ewes_client')
+    def test_submit_engine_params_keep_inline_json_whole_and_override_presets(self, mock_get_client):
+        mock_get_client.return_value = self.mock_ewes_client
+        self.mock_ewes_client.get_engine_param_preset.return_value = EngineParamPreset(
+            id='my-preset', name='my', preset_values={'cpu': 4, 'disk': 10}, engine_id=self.test_engine_id)
+
+        result = self.runner.invoke(
+            self.group,
+            ['submit', '--url', self.test_workflow_url, '--dry-run',
+             '--engine-params', 'my-preset,{"cpu": 8, "memory": "8G"}']
+        )
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.output)['default_workflow_engine_parameters'],
+                         {'cpu': 8, 'disk': 10, 'memory': '8G'})
+
+    @patch('dnastack.cli.commands.workbench.runs.commands.get_ewes_client')
     def test_submit_without_samples(self, mock_get_client):
         """Test runs submit without any samples (should work)"""
         mock_get_client.return_value = self.mock_ewes_client
@@ -487,7 +503,7 @@ class TestRunsOrchestrateCommand(unittest.TestCase):
         self.mock_ewes_client.namespace = 'test-ns'
         self.mock_ewes_client.orchestrate.return_value = OrchestrationRunsResponse(
             orchestration_runs=[{'samples': [{'id': 's1', 'storage_account_id': 'sa-1'}],
-                                 'runs': [{'run_id': None, 'state': None, 'reused': False}]}],
+                                 'runs': [{'workflow_id': 'wf-1', 'reused': False}]}],
             grouping=[{'workflow_id': 'wf-1', 'workflow_version_id': 'v1', 'rule': 'family', 'excluded': []}])
         engine = Mock(default=True, id='engine-1')
         self.mock_ewes_client.list_engines.return_value = [engine]
@@ -635,6 +651,47 @@ class TestRunsOrchestrateCommand(unittest.TestCase):
         self.mock_ewes_client.get_engine_param_preset.assert_called_once_with('engine-1', 'my-preset')
         self.assertEqual(self._sent()['request_templates'][0]['default_workflow_engine_parameters'],
                          {'memory': '8G', 'cpu': 8})
+
+    def test_inline_json_engine_params_with_several_keys_are_kept_whole(self):
+        self.mock_ewes_client.get_engine_param_preset.return_value = EngineParamPreset(
+            id='my-preset', name='my', preset_values={'disk': 10}, engine_id='engine-1')
+        cases = {'{"cpu": 4, "memory": "8G"}': {'cpu': 4, 'memory': '8G'},
+                 'my-preset,{"cpu": 4, "memory": "8G"},zone=a': {'disk': 10, 'cpu': 4, 'memory': '8G', 'zone': 'a'}}
+        for engine_params, expected in cases.items():
+            with self.subTest(engine_params=engine_params):
+                result = self._invoke('--sample', 's1', '--engine-params', engine_params)
+
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(self._sent()['request_templates'][0]['default_workflow_engine_parameters'], expected)
+
+    def test_explicit_engine_params_override_preset_values(self):
+        self.mock_ewes_client.get_engine_param_preset.return_value = EngineParamPreset(
+            id='my-preset', name='my', preset_values={'cpu': 4, 'memory': '8G'}, engine_id='engine-1')
+
+        result = self._invoke('--sample', 's1', '--engine-params', 'my-preset,cpu=16')
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self._sent()['request_templates'][0]['default_workflow_engine_parameters'],
+                         {'cpu': '16', 'memory': '8G'})
+
+    def test_engine_params_from_stdin_fail_and_call_nothing(self):
+        result = self.runner.invoke(self.group, [*self.base_args, '--sample', 's1', '--engine-params', '-'],
+                                    input='{"cpu": 4}')
+
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('stdin', result.output)
+        self.mock_ewes_client.orchestrate.assert_not_called()
+
+    def test_tags_that_are_not_a_json_object_are_a_usage_error_before_any_call(self):
+        for tags in ('null', '[1, 2]', '123', '{not json'):
+            with self.subTest(tags=tags):
+                result = self._invoke('--sample', 's1', '--tags', tags)
+
+                self.assertEqual(result.exit_code, 2, result.output)
+                self.assertIn('--tags', result.output)
+                self.mock_ewes_client.list_engines.assert_not_called()
+                self.mock_storage_client.list_storage_accounts.assert_not_called()
+                self.mock_ewes_client.orchestrate.assert_not_called()
 
     def test_missing_engine_param_preset_fails_and_calls_nothing(self):
         self.mock_ewes_client.get_engine_param_preset.side_effect = self._http_error(ClientError, 404, 'no such preset')
