@@ -79,10 +79,10 @@ class JsonLike(FileOrValue):
         kv_pairs = []
         json_literals = []
         files = []
-        value = self.raw_value
-        separated_arguments = split_arguments_list(value)
-        for arg in separated_arguments:
+        for arg in split_arguments_keeping_json(self.raw_value):
             arg_type = get_argument_type(arg)
+            if arg_type == ArgumentType.STDIN_PARAM_TYPE:
+                raise ValueError(f"Reading a parameter list from stdin is not supported: {arg}")
             if arg_type == ArgumentType.STRING_PARAM_TYPE:
                 params_ids.append(arg)
             if arg_type == ArgumentType.KV_PARAM_TYPE:
@@ -120,6 +120,29 @@ def split_arguments_list(args_list: str) -> List[str]:
     args_list = args_list.replace("\\,", "%2C")
     return [arg.replace("\\,", ",").replace("%2C", ",")
             for arg in args_list.split(LIST_SEPARATOR)]
+
+
+# Command-line arguments cannot contain NUL, so it safely stands in for an escaped separator while splitting.
+ESCAPED_SEPARATOR_PLACEHOLDER = "\0"
+
+
+def split_arguments_keeping_json(args_list: str) -> List[str]:
+    fragments = args_list.replace("\\,", ESCAPED_SEPARATOR_PLACEHOLDER).split(LIST_SEPARATOR)
+    arguments = []
+    while fragments:
+        fragment = fragments.pop(0)
+        if not fragment.lstrip().startswith(("{", "[")):
+            arguments.append(fragment.replace(ESCAPED_SEPARATOR_PLACEHOLDER, ",").replace("%2C", ","))
+            continue
+        candidates = [LIST_SEPARATOR.join([fragment, *fragments[:count]]).replace(ESCAPED_SEPARATOR_PLACEHOLDER, "\\,")
+                      for count in range(len(fragments) + 1)]
+        count = next((count for count, candidate in enumerate(candidates)
+                      if is_json_object_or_array_string(candidate)), None)
+        if count is None:
+            raise ValueError(f"Invalid JSON literal: {candidates[-1]}")
+        arguments.append(candidates[count])
+        del fragments[:count]
+    return arguments
 
 
 def is_json_object_or_array_string(string: str) -> bool:

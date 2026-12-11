@@ -310,6 +310,34 @@ class BatchRunResponse(BaseModel):
     runs: List[MinimalExtendedRun]
 
 
+class OrchestrationRunRequestTemplate(BaseModel):
+    workflow_id: str
+    workflow_version_id: str
+    workflow_url: str
+    workflow_type: str
+    engine_id: Optional[str] = None
+    default_workflow_engine_parameters: Optional[Dict] = None
+    ingest_variants: Optional[bool] = None
+
+
+class OrchestrationRequest(BaseModel):
+    samples: List[SimpleSample]
+    request_templates: List[OrchestrationRunRequestTemplate]
+    engine_id: Optional[str] = None
+    tags: Optional[Dict] = None
+    dry_run: bool = False
+
+
+class OrchestrationRun(BaseModel):
+    samples: List[SimpleSample]
+    runs: List[Dict]
+
+
+class OrchestrationRunsResponse(BaseModel):
+    orchestration_runs: List[OrchestrationRun]
+    grouping: Optional[List[Dict]] = None
+
+
 class RunId(BaseModel):
     run_id: str
     state: Optional[State] = None
